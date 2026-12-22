@@ -43,9 +43,9 @@ dev = [
 packages = ["mcp_hetzner"]
 
 [project.urls]
-"Homepage" = "https://github.com/skyteklabs/hetzner-mcp"
-"Repository" = "https://github.com/skyteklabs/hetzner-mcp"
-"Bug Tracker" = "https://github.com/skyteklabs/hetzner-mcp/issues"
+"Homepage" = "https://github.com/skyteklabs/mcp-hetzner"
+"Repository" = "https://github.com/skyteklabs/mcp-hetzner"
+"Bug Tracker" = "https://github.com/skyteklabs/mcp-hetzner/issues"
 "Upstream" = "https://github.com/dkruyt/mcp-hetzner"
 
 [project.scripts]

@@ -19,7 +19,8 @@ concurrency:
 jobs:
   python-checks:
     name: Ruff, pytest, and pip-audit
-    runs-on: ubuntu-24.04
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: dock
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,7 +44,8 @@ jobs:
 
   secret-scan:
     name: Gitleaks secret scan
-    runs-on: ubuntu-24.04
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: dock
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -62,7 +64,10 @@ jobs:
 
   container-cve:
     name: Container build, smoke, and Trivy CVE scan
-    runs-on: ubuntu-24.04
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: dock
+    env:
+      CI_IMAGE_TAG: hetzner-mcp:ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -80,7 +85,7 @@ jobs:
           target: runtime
           load: true
           push: false
-          tags: hetzner-mcp:ci
+          tags: ${{ env.CI_IMAGE_TAG }}
 
       - name: Smoke test hardened runtime container
         shell: bash
@@ -90,13 +95,13 @@ jobs:
             --read-only \
             --cap-drop=ALL \
             --security-opt=no-new-privileges:true \
-            hetzner-mcp:ci --help
+            "$CI_IMAGE_TAG" --help
           UID_CHECK="$(docker run --rm \
             --read-only \
             --cap-drop=ALL \
             --security-opt=no-new-privileges:true \
             --entrypoint id \
-            hetzner-mcp:ci -u)"
+            "$CI_IMAGE_TAG" -u)"
           if [[ "$UID_CHECK" != "10001" ]]; then
             echo "Expected runtime UID 10001, got ${UID_CHECK}" >&2
             exit 1
@@ -106,9 +111,16 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
-          image-ref: hetzner-mcp:ci
+          image-ref: ${{ env.CI_IMAGE_TAG }}
           format: table
           severity: CRITICAL,HIGH
           exit-code: "1"
           ignore-unfixed: false
           scanners: vuln,secret
+
+      - name: Clean up local CI image
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker rmi -f "$CI_IMAGE_TAG" >/dev/null 2>&1 || true

@@ -98,4 +98,4 @@ uv run pip-audit --desc on
 
 ## License
 
-MIT. Original upstream author: Dennis Kruyt (`dkruyt/mcp-hetzner`). Hardened fork maintained by Skytek Labs.
+MIT. Original upstream author: Dennis Kruyt (`dkruyt/mcp-hetzner`). Hardened fork maintained by Skytek Labs ([source](https://github.com/skyteklabs/mcp-hetzner), [issues](https://github.com/skyteklabs/mcp-hetzner/issues)).

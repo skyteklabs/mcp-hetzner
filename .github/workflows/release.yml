@@ -16,7 +16,7 @@ concurrency:
 jobs:
   verify:
     name: Verify version, ruff, pytest, pip-audit, and Gitleaks
-    runs-on: ubuntu-24.04
+    runs-on: dock
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -99,7 +99,9 @@ jobs:
   container-cve:
     name: Container build, smoke, and Trivy CVE scan
     needs: verify
-    runs-on: ubuntu-24.04
+    runs-on: dock
+    env:
+      RELEASE_IMAGE_TAG: hetzner-mcp:release-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -118,7 +120,7 @@ jobs:
           load: true
           push: false
           no-cache: true
-          tags: hetzner-mcp:release-check
+          tags: ${{ env.RELEASE_IMAGE_TAG }}
 
       - name: Smoke test hardened runtime container
         shell: bash
@@ -128,13 +130,13 @@ jobs:
             --read-only \
             --cap-drop=ALL \
             --security-opt=no-new-privileges:true \
-            hetzner-mcp:release-check --help
+            "$RELEASE_IMAGE_TAG" --help
           UID_CHECK="$(docker run --rm \
             --read-only \
             --cap-drop=ALL \
             --security-opt=no-new-privileges:true \
             --entrypoint id \
-            hetzner-mcp:release-check -u)"
+            "$RELEASE_IMAGE_TAG" -u)"
           if [[ "$UID_CHECK" != "10001" ]]; then
             echo "Expected runtime UID 10001, got ${UID_CHECK}" >&2
             exit 1
@@ -144,12 +146,19 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
-          image-ref: hetzner-mcp:release-check
+          image-ref: ${{ env.RELEASE_IMAGE_TAG }}
           format: table
           severity: CRITICAL,HIGH
           exit-code: "1"
           ignore-unfixed: false
           scanners: vuln,secret
+
+      - name: Clean up local release candidate image
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker rmi -f "$RELEASE_IMAGE_TAG" >/dev/null 2>&1 || true
 
   publish-dockerhub:
     name: Build multi-arch and publish to Docker Hub
@@ -157,7 +166,7 @@ jobs:
       - verify
       - container-cve
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-24.04
+    runs-on: dock
     permissions:
       contents: read
     steps:

@@ -19,7 +19,7 @@ jobs:
   tag-release:
     name: Create tag and GitHub Release from pyproject.toml
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    runs-on: dock
     permissions:
       contents: write
       actions: write

@@ -41,7 +41,7 @@ ENV PATH="/app/.venv/bin:$PATH" \
 
 LABEL org.opencontainers.image.title="hetzner-mcp" \
       org.opencontainers.image.description="Hardened Model Context Protocol (MCP) server for Hetzner Cloud API" \
-      org.opencontainers.image.source="https://github.com/skyteklabs/hetzner-mcp" \
+      org.opencontainers.image.source="https://github.com/skyteklabs/mcp-hetzner" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.vendor="Skytek Labs"
 
