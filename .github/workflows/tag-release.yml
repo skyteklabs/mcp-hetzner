@@ -1,0 +1,95 @@
+name: Tag release
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - pyproject.toml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tag-release
+  cancel-in-progress: false
+
+jobs:
+  tag-release:
+    name: Create tag and GitHub Release from pyproject.toml
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Create semantic tag, GitHub Release, and dispatch release workflow
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_SHA: ${{ github.sha }}
+          CURRENT_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$CURRENT_REF" != "refs/heads/main" ]]; then
+            echo "Refusing to tag non-main ref: ${CURRENT_REF}" >&2
+            exit 1
+          fi
+
+          VERSION="$(python3 -c '
+          import re, sys, tomllib
+          with open("pyproject.toml", "rb") as f:
+              data = tomllib.load(f)
+          version = str(data.get("project", {}).get("version", "")).strip()
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?", version):
+              sys.exit(f"Invalid semver in pyproject.toml: {version!r}")
+          with open("mcp_hetzner/__init__.py", "r", encoding="utf-8") as f:
+              init_text = f.read()
+          match = re.search(r"^__version__\s*=\s*\"([^\"]+)\"", init_text, re.MULTILINE)
+          if not match or match.group(1) != version:
+              sys.exit("Version mismatch between pyproject.toml and mcp_hetzner/__init__.py")
+          print(version)
+          ')"
+
+          TAG="v${VERSION}"
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "Tag ${TAG} already exists; skipping release creation."
+            {
+              echo "### Tag release skipped"
+              echo ""
+              echo "Tag \`${TAG}\` already exists in the repository. Bump \`[project].version\` in \`pyproject.toml\` to cut a new release."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          RELEASE_ARGS=(
+            release create "$TAG"
+            --target "$TARGET_SHA"
+            --title "$TAG"
+            --generate-notes
+          )
+          IS_PRERELEASE="false"
+          if [[ "$VERSION" == *-* ]]; then
+            RELEASE_ARGS+=(--prerelease)
+            IS_PRERELEASE="true"
+          fi
+
+          gh "${RELEASE_ARGS[@]}"
+          gh workflow run release.yml --ref "$TAG"
+
+          {
+            echo "### Release created"
+            echo ""
+            echo "- Tag: \`${TAG}\`"
+            echo "- Target commit: \`${TARGET_SHA}\`"
+            echo "- Prerelease: \`${IS_PRERELEASE}\`"
+            echo "- Dispatched workflow: \`release.yml\` on \`${TAG}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,252 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify version, ruff, pytest, pip-audit, and Gitleaks
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate pyproject.toml version and main ancestry
+        shell: bash
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          VERSION="$(python3 -c '
+          import re, sys, tomllib
+          with open("pyproject.toml", "rb") as f:
+              data = tomllib.load(f)
+          version = str(data.get("project", {}).get("version", "")).strip()
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?", version):
+              sys.exit(f"Invalid semver in pyproject.toml: {version!r}")
+          with open("mcp_hetzner/__init__.py", "r", encoding="utf-8") as f:
+              init_text = f.read()
+          match = re.search(r"^__version__\s*=\s*\"([^\"]+)\"", init_text, re.MULTILINE)
+          if not match or match.group(1) != version:
+              sys.exit("Version mismatch between pyproject.toml and mcp_hetzner/__init__.py")
+          print(version)
+          ')"
+
+          EXPECTED_TAG="v${VERSION}"
+          if [[ "$REF_TYPE" == "tag" ]]; then
+            if [[ "$REF_NAME" != "$EXPECTED_TAG" ]]; then
+              echo "Tag ${REF_NAME} does not match pyproject.toml version ${EXPECTED_TAG}" >&2
+              exit 1
+            fi
+            set +x
+            AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+            git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+            unset AUTH_HEADER
+            if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+              echo "Refusing to release tag ${REF_NAME}: HEAD is not an ancestor of origin/main" >&2
+              exit 1
+            fi
+            echo "Verified tag ${REF_NAME} matches pyproject.toml version ${VERSION} and is an ancestor of origin/main"
+          else
+            echo "Non-tag rehearsal on ${REF_TYPE} ${REF_NAME} (pyproject.toml version ${VERSION}); Docker Hub publish job will be skipped."
+            {
+              echo "### Release rehearsal (dry run)"
+              echo ""
+              echo "Running on \`${REF_TYPE}\` \`${REF_NAME}\` (pyproject.toml version \`${VERSION}\`). Docker Hub publishing runs only on \`refs/tags/v*\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.13"
+
+      - name: Run ruff, pytest, and pip-audit
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv sync --frozen
+          uv run ruff check .
+          uv run ruff format --check .
+          uv run pytest -q
+          uv run pip-audit --desc on
+
+      - name: Scan git history with Gitleaks
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/repo:ro" \
+            zricethezav/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            git --redact --verbose /repo
+
+  container-cve:
+    name: Container build, smoke, and Trivy CVE scan
+    needs: verify
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build local release candidate image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile
+          target: runtime
+          load: true
+          push: false
+          no-cache: true
+          tags: hetzner-mcp:release-check
+
+      - name: Smoke test hardened runtime container
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            --read-only \
+            --cap-drop=ALL \
+            --security-opt=no-new-privileges:true \
+            hetzner-mcp:release-check --help
+          UID_CHECK="$(docker run --rm \
+            --read-only \
+            --cap-drop=ALL \
+            --security-opt=no-new-privileges:true \
+            --entrypoint id \
+            hetzner-mcp:release-check -u)"
+          if [[ "$UID_CHECK" != "10001" ]]; then
+            echo "Expected runtime UID 10001, got ${UID_CHECK}" >&2
+            exit 1
+          fi
+
+      - name: Scan release candidate image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: hetzner-mcp:release-check
+          format: table
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+          ignore-unfixed: false
+          scanners: vuln,secret
+
+  publish-dockerhub:
+    name: Build multi-arch and publish to Docker Hub
+    needs:
+      - verify
+      - container-cve
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify Docker Hub credentials are configured
+        shell: bash
+        env:
+          DH_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+          DH_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$DH_USER" || -z "$DH_TOKEN" ]]; then
+            echo "Missing DOCKERHUB_USERNAME or DOCKERHUB_TOKEN repository secret." >&2
+            exit 1
+          fi
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: docker.io/skyteklabs/hetzner-mcp
+          flavor: |
+            latest=auto
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+
+      - name: Guard prerelease tags from publishing latest
+        shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          META_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          if [[ "$REF_NAME" == *-* ]]; then
+            if grep -Eq ':(latest|[0-9]+(\.[0-9]+)?)$' <<< "$META_TAGS"; then
+              echo "Refusing to publish latest or moving major/minor tags for prerelease ${REF_NAME}" >&2
+              exit 1
+            fi
+          fi
+
+      - name: Build and push multi-arch image
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile
+          target: runtime
+          platforms: linux/amd64,linux/arm64
+          push: true
+          no-cache: true
+          provenance: mode=max
+          sbom: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+      - name: Write publish summary
+        shell: bash
+        env:
+          PUBLISHED_TAGS: ${{ steps.meta.outputs.tags }}
+          IMAGE_DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Docker Hub image published"
+            echo ""
+            echo "**Manifest digest:** \`${IMAGE_DIGEST}\`"
+            echo ""
+            echo "**Tags:**"
+            while IFS= read -r tag; do
+              if [[ -n "$tag" ]]; then
+                echo "- \`${tag}\`"
+              fi
+            done <<< "$PUBLISHED_TAGS"
+          } >> "$GITHUB_STEP_SUMMARY"
