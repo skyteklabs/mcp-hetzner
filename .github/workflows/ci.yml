@@ -19,8 +19,7 @@ concurrency:
 jobs:
   python-checks:
     name: Ruff, pytest, and pip-audit
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: dock
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -44,8 +43,7 @@ jobs:
 
   secret-scan:
     name: Gitleaks secret scan
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: dock
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,8 +62,7 @@ jobs:
 
   container-cve:
     name: Container build, smoke, and Trivy CVE scan
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: dock
+    runs-on: ubuntu-24.04
     env:
       CI_IMAGE_TAG: hetzner-mcp:ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
