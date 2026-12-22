@@ -98,3 +98,41 @@ def test_valid_bearer_reaches_mcp_and_dns_rebinding_blocks_bad_host() -> None:
             json={"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {}},
         )
         assert resp_bad_host.status_code == 421
+
+
+def test_middleware_only_bypasses_lifespan_and_rejects_other_non_http_scopes() -> None:
+    import asyncio
+
+    import pytest
+
+    from mcp_hetzner.auth import BearerAuthHealthMiddleware
+
+    inner_calls: list[str] = []
+
+    async def fake_app(scope: dict[str, object], receive: object, send: object) -> None:
+        inner_calls.append(str(scope.get("type")))
+
+    middleware = BearerAuthHealthMiddleware(fake_app, auth_token=VALID_TOKEN)
+
+    async def noop_receive() -> dict[str, object]:
+        return {}
+
+    sent_messages: list[dict[str, object]] = []
+
+    async def capture_send(message: dict[str, object]) -> None:
+        sent_messages.append(message)
+
+    # lifespan passes through
+    asyncio.run(middleware({"type": "lifespan"}, noop_receive, capture_send))
+    assert inner_calls == ["lifespan"]
+    assert sent_messages == []
+
+    # websocket fails closed with policy violation (1008) without reaching inner app
+    asyncio.run(middleware({"type": "websocket", "path": "/mcp"}, noop_receive, capture_send))
+    assert inner_calls == ["lifespan"]
+    assert sent_messages == [{"type": "websocket.close", "code": 1008}]
+
+    # unknown scope fails closed with RuntimeError without reaching inner app
+    with pytest.raises(RuntimeError, match="Unsupported ASGI scope type"):
+        asyncio.run(middleware({"type": "custom"}, noop_receive, capture_send))
+    assert inner_calls == ["lifespan"]

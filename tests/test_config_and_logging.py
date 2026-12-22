@@ -81,7 +81,24 @@ def test_invalid_transport_rejected(transport: str) -> None:
         load_config(environ={"HCLOUD_TOKEN": "tok", "MCP_TRANSPORT": transport})
 
 
-@pytest.mark.parametrize("auth_token", [None, "", "   ", "short-token", "a" * 31, " " * 40])
+@pytest.mark.parametrize(
+    "auth_token",
+    [
+        None,
+        "",
+        "   ",
+        "short-token",
+        "a" * 31,
+        " " * 40,
+        " " + "a" * 32,
+        "a" * 32 + " ",
+        "a" * 16 + " " + "b" * 16,
+        "a" * 16 + "\n" + "b" * 16,
+        "a" * 16 + "\t" + "b" * 16,
+        "é" * 32,
+        "a" * 31 + "é",
+    ],
+)
 def test_streamable_http_fails_closed_without_strong_auth_token(auth_token: str | None) -> None:
     env = {"HCLOUD_TOKEN": "tok", "MCP_TRANSPORT": "streamable-http"}
     if auth_token is not None:
@@ -169,10 +186,46 @@ def test_main_exits_nonzero_on_config_error(
 
 
 def test_stderr_only_stream_handler() -> None:
-    from mcp_hetzner.config import configure_logging
+    from mcp_hetzner.config import RedactingFormatter, configure_logging
 
     configure_logging(SecretRedactor())
     root = logging.getLogger()
     assert len(root.handlers) == 1
     assert isinstance(root.handlers[0], logging.StreamHandler)
     assert root.handlers[0].stream is sys.stderr
+    assert isinstance(root.handlers[0].formatter, RedactingFormatter)
+
+
+def test_exc_info_logging_redacts_all_secrets() -> None:
+    import io
+
+    from mcp_hetzner.config import RedactingFormatter
+
+    hcloud_secret = "hcloud-" + "h" * 24
+    auth_secret = "auth-" + "a" * 32
+    bearer_secret = "bearer-" + "b" * 24
+    redactor = SecretRedactor(secrets=(hcloud_secret, auth_secret))
+
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(RedactingFormatter(redactor, "%(levelname)s %(name)s: %(message)s"))
+
+    test_logger = logging.getLogger("mcp_hetzner.test_exc_redaction")
+    test_logger.handlers = [handler]
+    test_logger.propagate = False
+    test_logger.setLevel(logging.ERROR)
+
+    try:
+        raise RuntimeError(
+            f"boom hcloud={hcloud_secret} auth={auth_secret} header=Bearer {bearer_secret}"
+        )
+    except RuntimeError:
+        test_logger.error("boom", exc_info=True)
+
+    output = stream.getvalue()
+    assert "RuntimeError" in output
+    assert hcloud_secret not in output
+    assert auth_secret not in output
+    assert bearer_secret not in output
+    assert "Bearer [REDACTED]" in output
+    assert "[REDACTED]" in output

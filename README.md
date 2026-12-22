@@ -52,7 +52,7 @@ docker run --rm \
   -e MCP_PORT=8080 \
   -e MCP_AUTH_TOKEN="$MCP_AUTH_TOKEN" \
   -e MCP_ALLOWED_HOSTS="127.0.0.1:*,localhost:*" \
-  docker.io/skyteklabs/hetzner-mcp:0.2.0 --transport streamable-http
+  docker.io/skyteklabs/hetzner-mcp:0.2.0
 ```
 
 The MCP endpoint is served at `/mcp` and requires `Authorization: Bearer <MCP_AUTH_TOKEN>`.

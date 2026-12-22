@@ -50,4 +50,3 @@ USER 10001:10001
 HEALTHCHECK NONE
 
 ENTRYPOINT ["mcp-hetzner"]
-CMD ["--transport", "stdio"]

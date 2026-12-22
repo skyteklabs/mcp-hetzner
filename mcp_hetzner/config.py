@@ -142,8 +142,14 @@ def load_config(
 
     raw_auth_token = env.get("MCP_AUTH_TOKEN")
     mcp_auth_token: str | None = None
-    if raw_auth_token is not None and raw_auth_token.strip():
-        mcp_auth_token = raw_auth_token.strip()
+    if raw_auth_token is not None and raw_auth_token != "":
+        if any(ch.isspace() for ch in raw_auth_token) or not all(
+            33 <= ord(ch) <= 126 for ch in raw_auth_token
+        ):
+            raise ConfigError(
+                "MCP_AUTH_TOKEN must contain only printable ASCII characters with no whitespace."
+            )
+        mcp_auth_token = raw_auth_token
 
     if transport == "streamable-http":
         if not mcp_auth_token or len(mcp_auth_token) < MIN_AUTH_TOKEN_LENGTH:
@@ -195,6 +201,17 @@ class RedactingFilter(logging.Filter):
         return True
 
 
+class RedactingFormatter(logging.Formatter):
+    """Logging formatter that redacts secrets across message, exc_info, and stack_info."""
+
+    def __init__(self, redactor: SecretRedactor, fmt: str | None = None) -> None:
+        super().__init__(fmt)
+        self._redactor = redactor
+
+    def format(self, record: logging.LogRecord) -> str:
+        return self._redactor.redact(super().format(record))
+
+
 def configure_logging(redactor: SecretRedactor, level: int = logging.INFO) -> logging.Logger:
     """Configure stderr-only logging with secret redaction."""
     root = logging.getLogger()
@@ -202,7 +219,9 @@ def configure_logging(redactor: SecretRedactor, level: int = logging.INFO) -> lo
 
     handler = logging.StreamHandler(sys.stderr)
     handler.setLevel(level)
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    handler.setFormatter(
+        RedactingFormatter(redactor, "%(asctime)s %(levelname)s %(name)s: %(message)s")
+    )
     handler.addFilter(RedactingFilter(redactor))
 
     root.handlers.clear()

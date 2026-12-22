@@ -203,3 +203,55 @@ def test_sanitize_error_redacts_secrets_and_hides_internal_details(
 
     for record in caplog.records:
         assert secret not in record.getMessage()
+
+
+def test_read_only_mode_rejects_delete_server_invocation() -> None:
+    mock_client = MagicMock()
+    cfg = ServerConfig(hcloud_token="tok", read_only=True)
+    app = create_app(cfg, client=mock_client)
+
+    with pytest.raises(Exception, match="Unknown tool|not found|delete_server"):
+        asyncio.run(app.call_tool("delete_server", {"params": {"server_id": 1}}))
+
+    mock_client.servers.get_by_id.assert_not_called()
+    mock_client.servers.delete.assert_not_called()
+
+
+def test_stdio_jsonrpc_framing_emits_zero_non_json_bytes_on_stdout() -> None:
+    import json
+    import os
+    import subprocess
+    import sys
+
+    init_req = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "pytest", "version": "1.0"},
+            },
+        }
+    )
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HCLOUD_TOKEN": "dummy_stdio_unit_token",
+    }
+    proc = subprocess.run(  # noqa: S603
+        [sys.executable, "-m", "mcp_hetzner", "--transport", "stdio"],
+        input=init_req + "\n",
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=15,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stderr={proc.stderr!r}"
+    lines = [line for line in proc.stdout.splitlines() if line]
+    assert len(lines) >= 1
+    for line in lines:
+        payload = json.loads(line)
+        assert payload["jsonrpc"] == "2.0"
+    assert proc.stdout == "\n".join(lines) + "\n"

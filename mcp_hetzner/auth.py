@@ -57,9 +57,15 @@ class BearerAuthHealthMiddleware:
         self._expected_token_bytes = auth_token.encode("utf-8")
 
     async def __call__(self, scope: dict[str, Any], receive: ASGIReceive, send: ASGISend) -> None:
-        if scope.get("type") != "http":
+        scope_type = scope.get("type")
+        if scope_type == "lifespan":
             await self._app(scope, receive, send)
             return
+        if scope_type == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        if scope_type != "http":
+            raise RuntimeError(f"Unsupported ASGI scope type: {scope_type!r}")
 
         path = scope.get("path", "")
         method = scope.get("method", "").upper()
