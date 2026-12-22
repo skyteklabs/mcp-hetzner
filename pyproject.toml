@@ -1,35 +1,66 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=75.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "mcp-hetzner"
-version = "0.1.0"
-description = "A Model Context Protocol (MCP) server for Hetzner Cloud API"
+version = "0.2.0"
+description = "A hardened Model Context Protocol (MCP) server for Hetzner Cloud API"
 readme = "README.md"
 requires-python = ">=3.11"
 license = {text = "MIT"}
 authors = [
-    {name = "Dennis Kruyt", email = "dennis@kruyt.org"}
+    {name = "Dennis Kruyt", email = "dennis@kruyt.org"},
+]
+maintainers = [
+    {name = "Skytek Labs"},
 ]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
 ]
 dependencies = [
-    "mcp",
-    "hcloud>=1.24.0",
+    "mcp>=1.9.0",
+    "hcloud>=2.0.0",
+    "pydantic>=2.0.0",
     "python-dotenv>=1.0.0",
+    "uvicorn>=0.30.0",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.27.0",
+    "pip-audit>=2.8.0",
+    "pytest>=8.0.0",
+    "ruff>=0.9.0",
 ]
 
 [tool.setuptools]
 packages = ["mcp_hetzner"]
 
 [project.urls]
-"Homepage" = "https://github.com/denniskruyt/mcp-hetzner"
-"Bug Tracker" = "https://github.com/denniskruyt/mcp-hetzner/issues"
+"Homepage" = "https://github.com/skyteklabs/mcp-hetzner"
+"Repository" = "https://github.com/skyteklabs/mcp-hetzner"
+"Bug Tracker" = "https://github.com/skyteklabs/mcp-hetzner/issues"
+"Upstream" = "https://github.com/dkruyt/mcp-hetzner"
 
 [project.scripts]
 mcp-hetzner = "mcp_hetzner.server:main"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+extend-exclude = ["build"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "S", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

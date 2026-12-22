@@ -1,297 +1,101 @@
 # Hetzner Cloud MCP Server
 
-A Model Context Protocol (MCP) server for interacting with the Hetzner Cloud API. This server allows language models to manage Hetzner Cloud resources through structured functions.
+A hardened Model Context Protocol (MCP) server for the Hetzner Cloud API, maintained by Skytek Labs (forked from `dkruyt/mcp-hetzner`).
 
-![MCP Hetzner Demo](media/mcp-hetzner.gif)
+## Security Defaults
 
-## Features
+- **Read-only by default**: `HETZNER_MCP_READ_ONLY` defaults to `true`, exposing only the 11 read-only inspection tools. Set `HETZNER_MCP_READ_ONLY=false` explicitly to enable the 19 mutating tools.
+- **Fail-closed Streamable HTTP auth**: In `streamable-http` mode, the server refuses to start unless `MCP_AUTH_TOKEN` is set to at least 32 non-whitespace characters. All routes except `GET /healthz` require `Authorization: Bearer <MCP_AUTH_TOKEN>` verified in constant time.
+- **DNS rebinding protection**: Host header validation is enabled by default for `127.0.0.1:*`, `localhost:*`, and `[::1]:*` (configurable via `MCP_ALLOWED_HOSTS`).
+- **No root passwords in tool output**: `create_server` requires at least one valid, existing SSH key ID and never returns `root_password`.
+- **Strict boundary validation**: All tool input models use Pydantic v2 with `extra="forbid"`, strict ID bounds, RFC 1123 server names, CIDR and port validation, and OpenSSH public key checks.
+- **Redacted stderr logging**: All logs go to `stderr` with `HCLOUD_TOKEN`, `MCP_AUTH_TOKEN`, and `Bearer <token>` patterns scrubbed. `stdout` is reserved strictly for MCP `stdio` JSON-RPC traffic.
+- **Hardened container**: Multi-stage Alpine runtime image running as non-root UID/GID `10001`, compatible with `--read-only`, `--cap-drop=ALL`, and `--security-opt=no-new-privileges:true`.
 
-- List, create, and manage Hetzner Cloud servers
-- Create, attach, detach, and resize volumes
-- Manage firewall rules and apply them to servers
-- Create and manage SSH keys for secure server access
-- View available images, server types, and locations
-- Power on/off and reboot servers
-- Simple, structured API for language model interaction
-- Claude Code integration for managing Hetzner resources directly from Claude
+## Configuration
 
-## Requirements
+| Variable | Default | Description |
+| --- | --- | --- |
+| `HCLOUD_TOKEN` | (required) | Hetzner Cloud API token |
+| `HETZNER_MCP_READ_ONLY` | `true` | Strict boolean (`true`/`1` or `false`/`0`). Registers mutating tools only when `false`. |
+| `MCP_TRANSPORT` | `stdio` | Transport mode: `stdio` or `streamable-http` (`--transport` overrides) |
+| `MCP_HOST` | `127.0.0.1` | Bind address in `streamable-http` mode (`--host` overrides) |
+| `MCP_PORT` | `8080` | Bind port in `streamable-http` mode (`--port` overrides) |
+| `MCP_AUTH_TOKEN` | (required for HTTP) | Bearer token for `streamable-http` mode (minimum 32 characters) |
+| `MCP_ALLOWED_HOSTS` | `127.0.0.1:*,localhost:*,[::1]:*` | Comma-separated allowed `Host` header patterns |
+| `HCLOUD_TIMEOUT_SECONDS` | `30.0` | Hetzner Cloud API request timeout (`1.0` to `120.0`) |
 
-- Python 3.11+
-- Hetzner Cloud API token
+## Running with Docker
 
-## Installation
-
-### Method 1: Direct Installation
-
-1. Clone this repository:
-
-```bash
-git clone https://github.com/dkruyt/mcp-hetzner.git
-cd mcp-hetzner
-```
-
-2. Install dependencies:
+### Stdio mode (default, read-only)
 
 ```bash
-pip install -e .
+docker run --rm -i \
+  --read-only \
+  --cap-drop=ALL \
+  --security-opt=no-new-privileges:true \
+  -e HCLOUD_TOKEN="$HCLOUD_TOKEN" \
+  docker.io/skyteklabs/hetzner-mcp:0.2.0
 ```
 
-3. Create a `.env` file and add your Hetzner Cloud API token:
-
-```
-HCLOUD_TOKEN=your_hetzner_cloud_api_token_here
-```
-
-### Method 2: Install as a Package
+### Streamable HTTP mode
 
 ```bash
-# Install directly from the repository
-pip install git+https://github.com/dkruyt/mcp-hetzner.git
+docker run --rm \
+  --read-only \
+  --cap-drop=ALL \
+  --security-opt=no-new-privileges:true \
+  -p 127.0.0.1:8080:8080 \
+  -e HCLOUD_TOKEN="$HCLOUD_TOKEN" \
+  -e MCP_TRANSPORT=streamable-http \
+  -e MCP_HOST=0.0.0.0 \
+  -e MCP_PORT=8080 \
+  -e MCP_AUTH_TOKEN="$MCP_AUTH_TOKEN" \
+  -e MCP_ALLOWED_HOSTS="127.0.0.1:*,localhost:*" \
+  docker.io/skyteklabs/hetzner-mcp:0.2.0
 ```
 
-After installing as a package, create a `.env` file in your working directory with your Hetzner Cloud API token.
+The MCP endpoint is served at `/mcp` and requires `Authorization: Bearer <MCP_AUTH_TOKEN>`.
 
-## Usage
+### HTTP Healthcheck
 
-### Starting the Server
+The container sets `HEALTHCHECK NONE` by default because `stdio` mode does not listen on a socket. When running in `streamable-http` mode, probe the unauthenticated `GET /healthz` endpoint (returns `200 OK` with `{"status": "ok"}`), for example in Docker Compose:
 
-Option 1: Run the installed package:
+```yaml
+healthcheck:
+  test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=2)"]
+  interval: 30s
+  timeout: 5s
+  retries: 3
+```
+
+## Available Tools
+
+### Read-Only Tools (11, always enabled)
+
+- `list_servers`, `get_server`
+- `list_images`, `list_server_types`, `list_locations`
+- `list_firewalls`, `get_firewall`
+- `list_volumes`, `get_volume`
+- `list_ssh_keys`, `get_ssh_key`
+
+### Mutating Tools (19, enabled only when `HETZNER_MCP_READ_ONLY=false`)
+
+- Servers: `create_server`, `delete_server`, `power_on`, `power_off`, `reboot`
+- Firewalls: `create_firewall`, `update_firewall`, `delete_firewall`, `set_firewall_rules`, `apply_firewall_to_resources`, `remove_firewall_from_resources`
+- Volumes: `create_volume`, `delete_volume`, `attach_volume`, `detach_volume`, `resize_volume`
+- SSH keys: `create_ssh_key`, `update_ssh_key`, `delete_ssh_key`
+
+## Development
 
 ```bash
-# Using default stdio transport
-mcp-hetzner
-
-# Using SSE transport
-mcp-hetzner --transport sse
-
-# Setting a custom port
-mcp-hetzner --transport sse --port 8000
+uv sync --frozen
+uv run ruff check .
+uv run ruff format --check .
+uv run pytest -q
+uv run pip-audit --desc on
 ```
-
-Option 2: Run as a module:
-
-```bash
-python -m mcp_hetzner
-# or
-python -m mcp_hetzner.server
-```
-
-The server supports two transport modes:
-- `stdio` (default): Standard I/O transport, typically used with Claude Code
-- `sse`: Server-Sent Events transport, suitable for HTTP clients
-
-By default, the server runs on `localhost:8080`. You can customize the host and port by:
-1. Setting the `MCP_HOST` and `MCP_PORT` environment variables in your `.env` file
-2. Using the `--port` command line argument (overrides the environment variable)
-
-### Using with Claude Code
-
-To use with Claude Code, run the server with SSE transport:
-
-```bash
-# Start the server with SSE transport
-mcp-hetzner --transport sse --port 8080
-
-# In another terminal, connect Claude Code to the server
-claude-code --mcp-server localhost:8080
-```
-
-### Testing the API
-
-A test client is included to verify the server functionality:
-
-```bash
-python -m mcp_hetzner.client
-```
-
-## Example Workflows
-
-### Basic Server Management
-
-```
-# List all your servers
-list_servers
-
-# Create a new server
-create_server {
-  "name": "web-server", 
-  "server_type": "cx11", 
-  "image": "ubuntu-22.04"
-}
-
-# Power operations
-power_off {"server_id": 12345}
-power_on {"server_id": 12345}
-reboot {"server_id": 12345}
-
-# Delete a server when no longer needed
-delete_server {"server_id": 12345}
-```
-
-### Volume Management
-
-```
-# List all volumes
-list_volumes
-
-# Create a new volume
-create_volume {
-  "name": "data-volume",
-  "size": 10,
-  "location": "nbg1",
-  "format": "ext4"
-}
-
-# Attach volume to a server
-attach_volume {
-  "volume_id": 12345,
-  "server_id": 67890,
-  "automount": true
-}
-
-# Detach volume from server
-detach_volume {
-  "volume_id": 12345
-}
-
-# Resize a volume (can only increase size)
-resize_volume {
-  "volume_id": 12345,
-  "size": 50
-}
-
-# Delete a volume when no longer needed
-delete_volume {
-  "volume_id": 12345
-}
-```
-
-### Firewall Management
-
-```
-# List all firewalls
-list_firewalls
-
-# Create a firewall for web servers
-create_firewall {
-  "name": "web-firewall",
-  "rules": [
-    {
-      "direction": "in",
-      "protocol": "tcp",
-      "port": "80",
-      "source_ips": ["0.0.0.0/0", "::/0"]
-    },
-    {
-      "direction": "in",
-      "protocol": "tcp",
-      "port": "443",
-      "source_ips": ["0.0.0.0/0", "::/0"]
-    }
-  ]
-}
-
-# Apply firewall to a server
-apply_firewall_to_resources {
-  "firewall_id": 12345,
-  "resources": [
-    {
-      "type": "server",
-      "server_id": 67890
-    }
-  ]
-}
-```
-
-### SSH Key Management
-
-```
-# List all SSH keys
-list_ssh_keys
-
-# Create a new SSH key
-create_ssh_key {
-  "name": "my-laptop",
-  "public_key": "ssh-rsa AAAAB3NzaC1yc2EAAA... user@laptop"
-}
-
-# Use the SSH key when creating a server
-create_server {
-  "name": "secure-server",
-  "server_type": "cx11",
-  "image": "ubuntu-22.04",
-  "ssh_keys": [12345]
-}
-
-# Update an SSH key's name
-update_ssh_key {
-  "ssh_key_id": 12345,
-  "name": "work-laptop"
-}
-
-# Delete an SSH key
-delete_ssh_key {
-  "ssh_key_id": 12345
-}
-```
-
-### Infrastructure Planning
-
-```
-# Explore available resources
-list_server_types
-list_images
-list_locations
-
-# Get specific server information
-get_server {"server_id": 12345}
-```
-
-## Available Functions
-
-The MCP server provides the following functions:
-
-### Server Management
-- `list_servers`: List all servers in your Hetzner Cloud account
-- `get_server`: Get details about a specific server
-- `create_server`: Create a new server
-- `delete_server`: Delete a server
-- `power_on`: Power on a server
-- `power_off`: Power off a server
-- `reboot`: Reboot a server
-
-### Volume Management
-- `list_volumes`: List all volumes in your Hetzner Cloud account
-- `get_volume`: Get details about a specific volume
-- `create_volume`: Create a new volume
-- `delete_volume`: Delete a volume
-- `attach_volume`: Attach a volume to a server
-- `detach_volume`: Detach a volume from a server
-- `resize_volume`: Increase the size of a volume
-
-### Firewall Management
-- `list_firewalls`: List all firewalls in your Hetzner Cloud account
-- `get_firewall`: Get details about a specific firewall
-- `create_firewall`: Create a new firewall
-- `update_firewall`: Update firewall name or labels
-- `delete_firewall`: Delete a firewall
-- `set_firewall_rules`: Set or update firewall rules
-- `apply_firewall_to_resources`: Apply a firewall to servers or server groups
-- `remove_firewall_from_resources`: Remove a firewall from servers or server groups
-
-### SSH Key Management
-- `list_ssh_keys`: List all SSH keys in your Hetzner Cloud account
-- `get_ssh_key`: Get details about a specific SSH key
-- `create_ssh_key`: Create a new SSH key
-- `update_ssh_key`: Update SSH key name or labels
-- `delete_ssh_key`: Delete an SSH key
-
-### Information
-- `list_images`: List available OS images
-- `list_server_types`: List available server types
-- `list_locations`: List available datacenter locations
 
 ## License
 
-MIT
+MIT. Original upstream author: Dennis Kruyt (`dkruyt/mcp-hetzner`). Hardened fork maintained by Skytek Labs ([source](https://github.com/skyteklabs/mcp-hetzner), [issues](https://github.com/skyteklabs/mcp-hetzner/issues)).
